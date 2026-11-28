@@ -554,3 +554,57 @@ func TestFix(t *testing.T) {
 		t.Errorf("fix output missing expected command; got: %q", out)
 	}
 }
+
+func TestWorkspace(t *testing.T) {
+	_, local := newHgRepo(t)
+	writeFile(t, local, "second.txt", "two\n")
+	hgRun(t, local, "add", "second.txt")
+	hgRun(t, local, "commit", "-m", "second commit")
+
+	// list and remove are unsupported in hg.
+	if _, err := runDispatch(t, local, "workspace"); err == nil {
+		t.Errorf("workspace (list) in hg: want error")
+	}
+	if _, err := runDispatch(t, local, "workspace", "remove", "foo"); err == nil {
+		t.Errorf("workspace remove in hg: want error")
+	}
+
+	// add creates a shared checkout.
+	sh1 := filepath.Join(t.TempDir(), "share1")
+	if out, err := runDispatch(t, local, "workspace", "add", sh1); err != nil {
+		t.Fatalf("workspace add: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(sh1, ".hg", "sharedpath")); err != nil {
+		t.Errorf("expected .hg/sharedpath in shared checkout: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sh1, "second.txt")); err != nil {
+		t.Errorf("expected second.txt in shared checkout: %v", err)
+	}
+
+	// worktree add -r 0 checks out rev 0 in the new share.
+	sh2 := filepath.Join(t.TempDir(), "share2")
+	if out, err := runDispatch(t, local, "worktree", "add", "-r", "0", sh2); err != nil {
+		t.Fatalf("worktree add -r 0: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(sh2, "second.txt")); !os.IsNotExist(err) {
+		t.Errorf("rev 0 share should not have second.txt, stat err = %v", err)
+	}
+
+	// worktree add -r . resolves '.' in the source repo, not null in the new share.
+	sh3 := filepath.Join(t.TempDir(), "share3")
+	if out, err := runDispatch(t, local, "worktree", "add", "-r", ".", sh3); err != nil {
+		t.Fatalf("worktree add -r .: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(sh3, "second.txt")); err != nil {
+		t.Errorf("rev . share should have second.txt from source working copy: %v", err)
+	}
+
+	// -U / --noupdate skips the follow-up update even when -r is given.
+	sh4 := filepath.Join(t.TempDir(), "share4")
+	if out, err := runDispatch(t, local, "workspace", "add", "-U", "-r", ".", sh4); err != nil {
+		t.Fatalf("workspace add -U -r .: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(sh4, "second.txt")); !os.IsNotExist(err) {
+		t.Errorf("-U share should not populate working copy, stat err = %v", err)
+	}
+}

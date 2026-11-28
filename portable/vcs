@@ -587,7 +587,7 @@ _list_commands() {
         pull push rebase recommit remove rename resolve restore revert review \
         reword rootdir show split squash status submit submitforce track \
         unamend uncommit undo unknown unmerged unpulled unpushed untrack \
-        upload uploadchain; do
+        upload uploadchain workspace worktree; do
         printf '%s\n' "$_c"
     done
 }

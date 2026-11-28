@@ -103,6 +103,7 @@ equivalent. Some commands are no-ops where the concept doesn't apply
 | `branches` | List branches | `git branch` | `hg branches` | `jj bookmark list` | (not supported) |
 | `base` | Show current commit summary | `git log -1 --oneline` | `hg log -r .` | `jj log -r @\|@-` | `p4 describe` |
 | `map` | Show outgoing or graph | outgoing if at tip, else graph | same | same | `p4 opened` + `p4 changes` |
+| `workspace` / `worktree` | Manage linked working copies (`list`, `add`, `remove`) | `git worktree` | `hg share` (`add`, `unshare`) | `jj workspace` (`remove` forgets + deletes dir) | (not supported) |
 
 ### History editing
 

@@ -199,6 +199,8 @@ func dispatch(subcmd string, args []string) error {
 		return p4("status", "-a")
 	case "untrack":
 		return p4(append([]string{"revert", "-k"}, args...)...)
+	case "workspace", "worktree":
+		return fmt.Errorf("%s not supported in Perforce", subcmd)
 	default:
 		return fmt.Errorf("unknown Perforce subcommand: %s", subcmd)
 	}

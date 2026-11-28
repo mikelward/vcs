@@ -85,4 +85,6 @@ var Commands = []string{
 	"untrack",
 	"upload",
 	"uploadchain",
+	"workspace",
+	"worktree",
 }

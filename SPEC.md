@@ -151,6 +151,15 @@ Some subcommands have non-trivial translation logic:
 - **`status` (jj)**: Only shows status for undescribed commits (jj's equivalent
   of uncommitted changes).
 - **`fastforward`/`pull`/`push` (jj)**: Behavior varies based on backend (git vs piper).
+- **`workspace`/`worktree` (git, jj, hg)**: Coequal aliases for managing linked
+  working copies. With no arguments, lists workspaces (`list`). `add` normalizes
+  `-r`/`--revision` and positional `<path> [rev]` across git (`git worktree add`),
+  jj (`jj workspace add`), and hg (`hg --config extensions.share= share`).
+  `remove` (alias `rm`) matches `git worktree remove`: in jj it resolves either a
+  workspace name or path, refuses to remove the main workspace or a workspace with
+  uncommitted changes unless `-f`/`--force` is given, runs `jj workspace forget`,
+  and deletes the workspace directory. Other sub-actions pass through to the
+  native command (`git worktree`, `jj workspace`, or `hg unshare`).
 
 ### No-ops
 
@@ -168,6 +177,7 @@ Some commands return an error for certain VCS:
 - `evolve` in git (no automatic obsolescence)
 - `histedit` in jj (use squash/split/edit instead)
 - `review` in hg (not implemented)
+- `workspace`/`worktree` in p4, and `list`/`remove` in hg (no central share registry)
 
 ## Dispatcher (vcs)
 

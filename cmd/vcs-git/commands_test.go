@@ -1289,3 +1289,57 @@ func TestFixHook(t *testing.T) {
 		t.Errorf("fix output missing expected hook command; got: %q", out)
 	}
 }
+
+func TestWorkspace(t *testing.T) {
+	_, local := newGitRepo(t)
+	wt1 := filepath.Join(t.TempDir(), "wt1")
+	wt2 := filepath.Join(t.TempDir(), "wt2")
+
+	// Default (no args) lists worktrees.
+	out, err := runDispatch(t, local, "workspace")
+	if err != nil {
+		t.Fatalf("workspace: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, local) {
+		t.Errorf("workspace list missing main repo %q: %q", local, out)
+	}
+
+	// Add via worktree alias using -r <rev> (normalized to trailing rev).
+	if out, err := runDispatch(t, local, "worktree", "add", "-d", "-r", "HEAD", wt1); err != nil {
+		t.Fatalf("worktree add -r HEAD: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(wt1); err != nil {
+		t.Fatalf("worktree dir not created: %v", err)
+	}
+	out, err = runDispatch(t, local, "workspace", "list")
+	if err != nil {
+		t.Fatalf("workspace list: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, wt1) {
+		t.Errorf("workspace list missing %q: %q", wt1, out)
+	}
+
+	// Remove deletes directory and unregisters worktree.
+	if out, err := runDispatch(t, local, "workspace", "remove", wt1); err != nil {
+		t.Fatalf("workspace remove: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(wt1); !os.IsNotExist(err) {
+		t.Errorf("expected %q to be deleted, stat err = %v", wt1, err)
+	}
+
+	// Add with --revision=HEAD and remove via rm alias.
+	if out, err := runDispatch(t, local, "workspace", "add", "-d", "--revision=HEAD", wt2); err != nil {
+		t.Fatalf("workspace add --revision=HEAD: %v\n%s", err, out)
+	}
+	if out, err := runDispatch(t, local, "worktree", "rm", wt2); err != nil {
+		t.Fatalf("worktree rm: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(wt2); !os.IsNotExist(err) {
+		t.Errorf("expected %q to be deleted, stat err = %v", wt2, err)
+	}
+
+	// Missing value for -r must error.
+	if _, err := runDispatch(t, local, "workspace", "add", wt1, "-r"); err == nil {
+		t.Errorf("workspace add with dangling -r: want error")
+	}
+}
