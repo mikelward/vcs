@@ -201,3 +201,21 @@ func TestRestoreWithArgsPassesThrough(t *testing.T) {
 		t.Errorf("restore dry-run output missing %q; got: %q", want, out)
 	}
 }
+
+func TestWorkspaceNotSupported(t *testing.T) {
+	old := runner.DryRun
+	runner.DryRun = true
+	t.Cleanup(func() { runner.DryRun = old })
+
+	for _, cmd := range []string{"workspace", "worktree"} {
+		out, err := captureIO(t, func() error {
+			return dispatch(cmd, nil)
+		})
+		if err == nil {
+			t.Fatalf("expected %s to return an error; got output: %q", cmd, out)
+		}
+		if !strings.Contains(err.Error(), "not supported") {
+			t.Errorf("%s error should explain it's unsupported; got: %v", cmd, err)
+		}
+	}
+}

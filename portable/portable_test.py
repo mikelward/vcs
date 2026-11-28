@@ -729,6 +729,74 @@ def build_go(env):
     return out
 
 
+class WorkspaceTest(Base):
+    """workspace and worktree manage linked working copies across backends."""
+
+    def test_git_workspace(self):
+        root = make_git(self.e)
+        wt = self.e.path("wt1")
+        rc, out, err = self.e.vcs(ALL_IMPLS[0], ["workspace"], root)
+        self.assertEqual(rc, 0, err)
+        self.assertIn(root, out)
+
+        rc, _, err = self.e.vcs(ALL_IMPLS[0],
+                                ["worktree", "add", "-d", "-r", "HEAD", wt],
+                                root)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(os.path.isdir(wt))
+
+        rc, _, err = self.e.vcs(ALL_IMPLS[0], ["workspace", "remove", wt], root)
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(os.path.exists(wt))
+
+    @unittest.skipUnless(shutil.which("jj"), "jj not installed")
+    def test_jj_workspace(self):
+        make_git(self.e, "src")
+        self.e.sh("jj git clone %s jjproj" % self.e.path("src-origin"),
+                  self.e.tmp)
+        root = self.e.path("jjproj")
+        ws = self.e.path("ws1")
+
+        rc, _, err = self.e.vcs(ALL_IMPLS[0],
+                                ["worktree", "add", ws, "@-"], root)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(os.path.isdir(ws))
+
+        # Dirty workspace refuses remove without --force.
+        with open(os.path.join(ws, "dirty.txt"), "w") as f:
+            f.write("uncommitted\n")
+        rc, _, _ = self.e.vcs(ALL_IMPLS[0], ["workspace", "remove", ws], root)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(os.path.isdir(ws))
+
+        # --force forgets and removes directory.
+        rc, _, err = self.e.vcs(ALL_IMPLS[0],
+                                ["workspace", "rm", "--force", ws], root)
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(os.path.exists(ws))
+
+        # Main workspace cannot be removed even with --force.
+        rc, _, _ = self.e.vcs(ALL_IMPLS[0],
+                              ["workspace", "remove", "--force", "default"],
+                              root)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(os.path.isdir(root))
+
+    @unittest.skipUnless(shutil.which("hg"), "hg not installed")
+    def test_hg_workspace(self):
+        root = self.e.path("hgproj")
+        os.mkdir(root)
+        self.e.sh("hg init && echo a > a && hg add -q a && hg commit -qm one",
+                  root)
+        sh = self.e.path("hgshare")
+        rc, _, err = self.e.vcs(ALL_IMPLS[0], ["workspace", "add", sh], root)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(os.path.isfile(os.path.join(sh, ".hg", "sharedpath")))
+
+        rc, _, _ = self.e.vcs(ALL_IMPLS[0], ["workspace"], root)
+        self.assertNotEqual(rc, 0)
+
+
 @unittest.skipUnless(shutil.which("go"), "go not installed")
 class DryRunParityTest(Base):
     """Every subcommand prints, under --dry-run, what the Go vcs prints."""

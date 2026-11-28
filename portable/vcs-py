@@ -36,7 +36,7 @@ COMMANDS = [
     "revert", "review", "reword", "rootdir", "show", "split", "squash",
     "status", "submit", "submitforce", "track", "unamend", "uncommit",
     "undo", "unknown", "unmerged", "unpulled", "unpushed", "untrack",
-    "upload", "uploadchain",
+    "upload", "uploadchain", "workspace", "worktree",
 ]
 
 DEFAULT_FORMAT = "{project} {subdir} {branch} {status} {behind}"
@@ -482,7 +482,54 @@ class Git(Backend):
                 "ls-files", "-od", "--exclude-standard"),
             "unmerged": self.unmerged,
             "untrack": lambda a: g("rm", "--cached", *a),
+            "workspace": self.workspace,
+            "worktree": self.workspace,
         }
+
+    def workspace(self, args):
+        if not args:
+            return self.git("worktree", "list")
+        if args[0] == "list":
+            return self.git("worktree", "list", *args[1:])
+        if args[0] == "add":
+            return self.workspace_add(args[1:])
+        if args[0] in ("remove", "rm"):
+            return self.git("worktree", "remove", *args[1:])
+        return self.git("worktree", *args)
+
+    def workspace_add(self, args):
+        out = []
+        rev = ""
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                out.extend(args[i:])
+                break
+            if a in ("-r", "--revision"):
+                if i + 1 >= len(args):
+                    raise Error("workspace add: %s requires an argument" % a)
+                rev = args[i + 1]
+                i += 2
+            elif a.startswith("--revision="):
+                rev = a[len("--revision="):]
+                i += 1
+            elif a.startswith("-r="):
+                rev = a[len("-r="):]
+                i += 1
+            elif a in ("-b", "-B", "--reason"):
+                out.append(a)
+                if i + 1 < len(args):
+                    out.append(args[i + 1])
+                    i += 2
+                else:
+                    i += 1
+            else:
+                out.append(a)
+                i += 1
+        if rev:
+            out.append(rev)
+        return self.git("worktree", "add", *out)
 
     @staticmethod
     def fail(message):
@@ -770,7 +817,80 @@ class Hg(Backend):
             "untrack": lambda a: h("forget", *a),
             "upload": lambda a: h("push", *a) if a else h("push", "-r", "."),
             "uploadchain": lambda a: h("uploadchain", *a),
+            "workspace": self.workspace,
+            "worktree": self.workspace,
         }
+
+    def workspace(self, args):
+        if not args or args[0] == "list":
+            raise Error("workspace list not supported in Mercurial")
+        if args[0] == "add":
+            return self.workspace_add(args[1:])
+        if args[0] in ("remove", "rm"):
+            raise Error("workspace remove not supported in Mercurial "
+                        "(delete the shared directory directly)")
+        if args[0] == "unshare":
+            return self.hg("--config", "extensions.share=", "unshare",
+                           *args[1:])
+        raise Error("unsupported hg workspace subcommand: %s" % args[0])
+
+    def workspace_add(self, args):
+        flags, pos, rev, has_no_update = [], [], "", False
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                pos.extend(args[i + 1:])
+                break
+            if a in ("-r", "--revision"):
+                if i + 1 >= len(args):
+                    raise Error("workspace add: %s requires an argument" % a)
+                rev = args[i + 1]
+                i += 2
+            elif a.startswith("--revision="):
+                rev = a[len("--revision="):]
+                i += 1
+            elif a.startswith("-r="):
+                rev = a[len("-r="):]
+                i += 1
+            elif a in ("-U", "--noupdate"):
+                has_no_update = True
+                flags.append(a)
+                i += 1
+            elif a.startswith("-"):
+                flags.append(a)
+                i += 1
+            else:
+                pos.append(a)
+                i += 1
+        if len(pos) == 0:
+            raise Error("workspace add requires a destination path")
+        if len(pos) == 1:
+            dest = pos[0]
+        elif len(pos) == 2 and not rev:
+            dest, rev = pos[0], pos[1]
+        else:
+            raise Error("workspace add: unexpected extra arguments")
+        root = capture(self.cmd, "root")
+        resolved_rev = rev
+        if rev:
+            try:
+                resolved_rev = capture(self.cmd, "--pager", "never",
+                                       "id", "-i", "--debug", "-r", rev)
+            except (Error, Failed) as e:
+                msg = e.stderr.strip() if isinstance(e, Failed) else str(e)
+                raise Error('workspace add: cannot resolve revision "%s": %s'
+                            % (rev, msg))
+        share_args = ["--config", "extensions.share=", "share"] + flags
+        if resolved_rev and not has_no_update:
+            share_args.append("-U")
+        share_args.extend([root, dest])
+        rc = self.hg(*share_args)
+        if rc != 0:
+            return rc
+        if resolved_rev and not has_no_update:
+            return self.hg("-R", dest, "update", resolved_rev)
+        return 0
 
     def at_tip(self):
         out = capture(self.cmd, "--pager", "never", "log", "-r",
@@ -953,7 +1073,167 @@ class Jj(Backend):
                 r'bookmarks.join(", ") ++ "\t" ++ change_id.shortest() ++ '
                 r'" " ++ description.first_line() ++ "\n"', *a),
             "untrack": lambda a: j("file", "untrack", *a),
+            "workspace": self.workspace,
+            "worktree": self.workspace,
         }
+
+    def workspace(self, args):
+        if not args:
+            return self.jj("workspace", "list")
+        if args[0] == "list":
+            return self.jj("workspace", "list", *args[1:])
+        if args[0] == "add":
+            return self.workspace_add(args[1:])
+        if args[0] in ("remove", "rm"):
+            return self.workspace_remove(args[1:])
+        return self.jj("workspace", *args)
+
+    def workspace_add(self, args):
+        flags, pos, has_rev = [], [], False
+        val_flags = ("--name", "-m", "--message", "--sparse-patterns",
+                     "-R", "--repository", "--at-operation", "--at-op",
+                     "--color", "--config", "--config-file")
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                pos.extend(args[i + 1:])
+                break
+            if a in ("-r", "--revision"):
+                has_rev = True
+                flags.append(a)
+                if i + 1 < len(args):
+                    flags.append(args[i + 1])
+                    i += 2
+                else:
+                    i += 1
+            elif a.startswith("-r=") or a.startswith("--revision="):
+                has_rev = True
+                flags.append(a)
+                i += 1
+            elif a in val_flags:
+                flags.append(a)
+                if i + 1 < len(args):
+                    flags.append(args[i + 1])
+                    i += 2
+                else:
+                    i += 1
+            elif a.startswith("-"):
+                flags.append(a)
+                i += 1
+            else:
+                pos.append(a)
+                i += 1
+        if len(pos) == 2 and not has_rev:
+            return self.jj("workspace", "add",
+                           *(flags + ["-r", pos[1], pos[0]]))
+        return self.jj("workspace", "add", *args)
+
+    @staticmethod
+    def _missing_workspace_path(stderr):
+        marker = "Cannot resolve absolute workspace path: "
+        for line in stderr.split("\n"):
+            idx = line.find(marker)
+            if idx >= 0:
+                p = line[idx + len(marker):].strip()
+                if p:
+                    return not os.path.exists(os.path.normpath(p))
+        return False
+
+    def _resolve_workspace(self, target):
+        root_err = ""
+        try:
+            root = capture("jj", "--no-pager", "--ignore-working-copy",
+                           "workspace", "root", "--name", target)
+            if root:
+                return target, root
+        except Failed as e:
+            root_err = e.stderr.strip()
+        except Error as e:
+            root_err = str(e)
+        abs_target = os.path.abspath(target)
+        canon_target = os.path.realpath(abs_target)
+        out = try_capture("jj", "--no-pager", "--ignore-working-copy",
+                          "workspace", "list", "-T", 'name ++ "\\n"') or ""
+        names = [n for n in out.split("\n") if n]
+        if target in names:
+            if self._missing_workspace_path(root_err):
+                return target, ""
+            raise Error(
+                'cannot resolve root for workspace "%s": %s '
+                "(run 'jj workspace forget %s' to unregister without "
+                "deleting files)" % (target, root_err, target))
+        for name in names:
+            root = try_capture("jj", "--no-pager", "--ignore-working-copy",
+                               "workspace", "root", "--name", name)
+            if root and os.path.realpath(root) == canon_target:
+                return name, root
+        raise Error('workspace "%s" not found' % target)
+
+    def workspace_remove(self, args):
+        force = False
+        pos = []
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                pos.extend(args[i + 1:])
+                break
+            if a in ("-f", "--force"):
+                force = True
+            elif a.startswith("-"):
+                raise Error("workspace remove: unknown flag %s" % a)
+            else:
+                pos.append(a)
+            i += 1
+        if not pos:
+            raise Error("workspace remove requires a workspace name or path")
+        if len(pos) > 1:
+            raise Error("workspace remove: unexpected extra arguments")
+        ws_name, ws_root = self._resolve_workspace(pos[0])
+        exists = bool(ws_root) and os.path.exists(ws_root)
+        if exists:
+            if os.path.isdir(os.path.join(ws_root, ".jj", "repo")):
+                raise Error('cannot remove the main workspace "%s"' % ws_name)
+            if not force:
+                try:
+                    diff_out = capture("jj", "--no-pager", "-R", ws_root,
+                                       "diff", "--summary")
+                except (Error, Failed) as e:
+                    msg = e.stderr.strip() if isinstance(e, Failed) else str(e)
+                    raise Error(
+                        'cannot check workspace "%s" for uncommitted changes '
+                        '(use --force to remove): %s' % (ws_name, msg))
+                if diff_out.strip():
+                    raise Error(
+                        'workspace "%s" has uncommitted changes '
+                        '(use --force to remove)' % ws_name)
+                try:
+                    status_out = capture("jj", "--no-pager", "--color=never",
+                                         "-R", ws_root, "status")
+                except (Error, Failed) as e:
+                    msg = e.stderr.strip() if isinstance(e, Failed) else str(e)
+                    raise Error(
+                        'cannot check workspace "%s" for untracked files '
+                        '(use --force to remove): %s' % (ws_name, msg))
+                if "Untracked paths:" in status_out:
+                    raise Error(
+                        'workspace "%s" has untracked files '
+                        '(use --force to remove)' % ws_name)
+        rc = self.jj("workspace", "forget", ws_name)
+        if rc != 0:
+            return rc
+        if exists:
+            if not ws_root or ws_root == "/":
+                raise Error('refusing to remove invalid workspace path "%s"'
+                            % ws_root)
+            if not os.path.exists(os.path.join(ws_root, ".jj")):
+                raise Error('refusing to remove "%s": missing .jj directory'
+                            % ws_root)
+            if DRY_RUN:
+                return run("rm", "-rf", ws_root)
+            shutil.rmtree(ws_root)
+        return 0
 
     def at_tip(self):
         out = capture("jj", "--no-pager", "log", "--no-graph", "-r",
@@ -1186,6 +1466,8 @@ class P4(Backend):
             "undo": unsupported("undo"),
             "unknown": lambda a: p("status", "-a"),
             "untrack": lambda a: p("revert", "-k", *a),
+            "workspace": unsupported("workspace"),
+            "worktree": unsupported("worktree"),
         }
 
     def at_tip(self):

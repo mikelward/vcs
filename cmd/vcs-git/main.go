@@ -190,6 +190,8 @@ func dispatch(subcmd string, args []string) error {
 		return gitUnmerged(args)
 	case "untrack":
 		return git("rm", append([]string{"--cached"}, args...)...)
+	case "workspace", "worktree":
+		return gitWorkspace(args)
 	default:
 		return fmt.Errorf("unknown git subcommand: %s", subcmd)
 	}
@@ -556,4 +558,56 @@ func gitCount() error {
 		return fmt.Errorf("count: shallow clone, history is incomplete (run: git fetch --unshallow)")
 	}
 	return git("rev-list", "--count", "HEAD")
+}
+
+func gitWorkspace(args []string) error {
+	if len(args) == 0 {
+		return git("worktree", "list")
+	}
+	switch args[0] {
+	case "list":
+		return git("worktree", append([]string{"list"}, args[1:]...)...)
+	case "add":
+		return gitWorkspaceAdd(args[1:])
+	case "remove", "rm":
+		return git("worktree", append([]string{"remove"}, args[1:]...)...)
+	default:
+		return git("worktree", args...)
+	}
+}
+
+func gitWorkspaceAdd(args []string) error {
+	var out []string
+	var rev string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			out = append(out, args[i:]...)
+			break
+		}
+		switch {
+		case a == "-r" || a == "--revision":
+			if i+1 >= len(args) {
+				return fmt.Errorf("workspace add: %s requires an argument", a)
+			}
+			rev = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--revision="):
+			rev = strings.TrimPrefix(a, "--revision=")
+		case strings.HasPrefix(a, "-r="):
+			rev = strings.TrimPrefix(a, "-r=")
+		case a == "-b" || a == "-B" || a == "--reason":
+			out = append(out, a)
+			if i+1 < len(args) {
+				out = append(out, args[i+1])
+				i++
+			}
+		default:
+			out = append(out, a)
+		}
+	}
+	if rev != "" {
+		out = append(out, rev)
+	}
+	return git("worktree", append([]string{"add"}, out...)...)
 }

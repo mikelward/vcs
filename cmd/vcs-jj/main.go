@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -218,6 +219,8 @@ func dispatch(subcmd string, args []string) error {
 		return jjUnmerged(args)
 	case "untrack":
 		return jj(append([]string{"file", "untrack"}, args...)...)
+	case "workspace", "worktree":
+		return jjWorkspace(args)
 	default:
 		return fmt.Errorf("unknown jj subcommand: %s", subcmd)
 	}
@@ -481,6 +484,219 @@ func jjStatus(args []string) error {
 	}
 	if desc == "" {
 		return jj(append([]string{"diff", "--summary"}, args...)...)
+	}
+	return nil
+}
+
+func jjWorkspace(args []string) error {
+	if len(args) == 0 {
+		return jj("workspace", "list")
+	}
+	switch args[0] {
+	case "list":
+		return jj(append([]string{"workspace", "list"}, args[1:]...)...)
+	case "add":
+		return jjWorkspaceAdd(args[1:])
+	case "remove", "rm":
+		return jjWorkspaceRemove(args[1:])
+	default:
+		return jj(append([]string{"workspace"}, args...)...)
+	}
+}
+
+func jjWorkspaceAdd(args []string) error {
+	var flags []string
+	var pos []string
+	hasRev := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		switch {
+		case a == "-r" || a == "--revision":
+			hasRev = true
+			flags = append(flags, a)
+			if i+1 < len(args) {
+				flags = append(flags, args[i+1])
+				i++
+			}
+		case strings.HasPrefix(a, "-r=") || strings.HasPrefix(a, "--revision="):
+			hasRev = true
+			flags = append(flags, a)
+		case a == "--name" || a == "-m" || a == "--message" || a == "--sparse-patterns" ||
+			a == "-R" || a == "--repository" || a == "--at-operation" || a == "--at-op" ||
+			a == "--color" || a == "--config" || a == "--config-file":
+			flags = append(flags, a)
+			if i+1 < len(args) {
+				flags = append(flags, args[i+1])
+				i++
+			}
+		case strings.HasPrefix(a, "-"):
+			flags = append(flags, a)
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) == 2 && !hasRev {
+		out := append([]string{"workspace", "add"}, flags...)
+		out = append(out, "-r", pos[1], pos[0])
+		return jj(out...)
+	}
+	return jj(append([]string{"workspace", "add"}, args...)...)
+}
+
+func jjCaptureWithStderr(args ...string) (string, string, error) {
+	cmd := exec.Command("jj", args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return strings.TrimRight(stdout.String(), "\n"), strings.TrimSpace(stderr.String()), err
+}
+
+// jjMissingWorkspacePath checks whether a `jj workspace root --name` error
+// specifically reports a recorded workspace path that no longer exists on disk.
+func jjMissingWorkspacePath(stderr string) bool {
+	const marker = "Cannot resolve absolute workspace path: "
+	for _, line := range strings.Split(stderr, "\n") {
+		if idx := strings.Index(line, marker); idx >= 0 {
+			p := strings.TrimSpace(line[idx+len(marker):])
+			if p != "" {
+				_, err := os.Stat(filepath.Clean(p))
+				return os.IsNotExist(err)
+			}
+		}
+	}
+	return false
+}
+
+func jjResolveWorkspace(target string) (string, string, error) {
+	root, rootErrOut, rootErr := jjCaptureWithStderr("--no-pager", "--ignore-working-copy", "workspace", "root", "--name", target)
+	if rootErr == nil && root != "" {
+		return target, root, nil
+	}
+	absTarget, absErr := filepath.Abs(target)
+	canonTarget := absTarget
+	if absErr == nil {
+		if resolved, err := filepath.EvalSymlinks(absTarget); err == nil {
+			canonTarget = resolved
+		}
+	}
+	if out, err := capture("jj", "--no-pager", "--ignore-working-copy", "workspace", "list", "-T", `name ++ "\n"`); err == nil {
+		names := strings.Split(out, "\n")
+		for _, name := range names {
+			if name == target && name != "" {
+				// Workspace is registered in jj, but `workspace root --name` failed.
+				// Only treat it as already deleted if the recorded path is verified
+				// missing on disk; otherwise preserve the diagnostic (e.g. pre-0.38
+				// workspaces without a recorded path).
+				if jjMissingWorkspacePath(rootErrOut) {
+					return name, "", nil
+				}
+				detail := rootErrOut
+				if detail == "" && rootErr != nil {
+					detail = rootErr.Error()
+				}
+				return "", "", fmt.Errorf("cannot resolve root for workspace %q: %s (run 'jj workspace forget %s' to unregister without deleting files)", name, detail, name)
+			}
+		}
+		if absErr == nil {
+			for _, name := range names {
+				if name == "" {
+					continue
+				}
+				root, err := capture("jj", "--no-pager", "--ignore-working-copy", "workspace", "root", "--name", name)
+				if err != nil || root == "" {
+					continue
+				}
+				canonRoot := root
+				if resolved, err := filepath.EvalSymlinks(root); err == nil {
+					canonRoot = resolved
+				}
+				if canonRoot == canonTarget {
+					return name, root, nil
+				}
+			}
+		}
+	}
+	return "", "", fmt.Errorf("workspace %q not found", target)
+}
+
+func jjWorkspaceRemove(args []string) error {
+	force := false
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		switch a {
+		case "-f", "--force":
+			force = true
+		default:
+			if strings.HasPrefix(a, "-") {
+				return fmt.Errorf("workspace remove: unknown flag %s", a)
+			}
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) == 0 {
+		return fmt.Errorf("workspace remove requires a workspace name or path")
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("workspace remove: unexpected extra arguments")
+	}
+	wsName, wsRoot, err := jjResolveWorkspace(pos[0])
+	if err != nil {
+		return err
+	}
+	exists := false
+	if wsRoot != "" {
+		_, statErr := os.Stat(wsRoot)
+		if statErr == nil {
+			exists = true
+		} else if !os.IsNotExist(statErr) {
+			return statErr
+		}
+	}
+	if exists {
+		if fi, err := os.Stat(filepath.Join(wsRoot, ".jj", "repo")); err == nil && fi.IsDir() {
+			return fmt.Errorf("cannot remove the main workspace %q", wsName)
+		}
+		if !force {
+			diffOut, err := capture("jj", "--no-pager", "-R", wsRoot, "diff", "--summary")
+			if err != nil {
+				return fmt.Errorf("cannot check workspace %q for uncommitted changes (use --force to remove): %w", wsName, err)
+			}
+			if strings.TrimSpace(diffOut) != "" {
+				return fmt.Errorf("workspace %q has uncommitted changes (use --force to remove)", wsName)
+			}
+			statusOut, err := capture("jj", "--no-pager", "--color=never", "-R", wsRoot, "status")
+			if err != nil {
+				return fmt.Errorf("cannot check workspace %q for untracked files (use --force to remove): %w", wsName, err)
+			}
+			if strings.Contains(statusOut, "Untracked paths:") {
+				return fmt.Errorf("workspace %q has untracked files (use --force to remove)", wsName)
+			}
+		}
+	}
+	if err := jj("workspace", "forget", wsName); err != nil {
+		return err
+	}
+	if exists {
+		if wsRoot == "" || wsRoot == "/" {
+			return fmt.Errorf("refusing to remove invalid workspace path %q", wsRoot)
+		}
+		if _, err := os.Stat(filepath.Join(wsRoot, ".jj")); err != nil {
+			return fmt.Errorf("refusing to remove %q: missing .jj directory", wsRoot)
+		}
+		if runner.DryRun {
+			return runner.Run("rm", "-rf", wsRoot)
+		}
+		return os.RemoveAll(wsRoot)
 	}
 	return nil
 }

@@ -251,6 +251,8 @@ func dispatch(subcmd string, args []string) error {
 		return hg(append([]string{"push"}, args...)...)
 	case "uploadchain":
 		return hg(append([]string{"uploadchain"}, args...)...)
+	case "workspace", "worktree":
+		return hgWorkspace(args)
 	default:
 		return fmt.Errorf("unknown hg subcommand: %s", subcmd)
 	}
@@ -410,6 +412,91 @@ func hgIgnore(args []string) error {
 	defer f.Close()
 	for _, a := range args {
 		fmt.Fprintln(f, a)
+	}
+	return nil
+}
+
+func hgWorkspace(args []string) error {
+	if len(args) == 0 || args[0] == "list" {
+		return fmt.Errorf("workspace list not supported in Mercurial")
+	}
+	switch args[0] {
+	case "add":
+		return hgWorkspaceAdd(args[1:])
+	case "remove", "rm":
+		return fmt.Errorf("workspace remove not supported in Mercurial (delete the shared directory directly)")
+	case "unshare":
+		return hg(append([]string{"--config", "extensions.share=", "unshare"}, args[1:]...)...)
+	default:
+		return fmt.Errorf("unsupported hg workspace subcommand: %s", args[0])
+	}
+}
+
+func hgWorkspaceAdd(args []string) error {
+	var flags []string
+	var pos []string
+	var rev string
+	hasNoUpdate := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		switch {
+		case a == "-r" || a == "--revision":
+			if i+1 >= len(args) {
+				return fmt.Errorf("workspace add: %s requires an argument", a)
+			}
+			rev = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--revision="):
+			rev = strings.TrimPrefix(a, "--revision=")
+		case strings.HasPrefix(a, "-r="):
+			rev = strings.TrimPrefix(a, "-r=")
+		case a == "-U" || a == "--noupdate":
+			hasNoUpdate = true
+			flags = append(flags, a)
+		case strings.HasPrefix(a, "-"):
+			flags = append(flags, a)
+		default:
+			pos = append(pos, a)
+		}
+	}
+	var dest string
+	switch {
+	case len(pos) == 0:
+		return fmt.Errorf("workspace add requires a destination path")
+	case len(pos) == 1:
+		dest = pos[0]
+	case len(pos) == 2 && rev == "":
+		dest = pos[0]
+		rev = pos[1]
+	default:
+		return fmt.Errorf("workspace add: unexpected extra arguments")
+	}
+	root, err := capture(hgCmd, "root")
+	if err != nil {
+		return err
+	}
+	resolvedRev := rev
+	if rev != "" {
+		resolvedRev, err = capture(hgCmd, "--pager", "never", "id", "-i", "--debug", "-r", rev)
+		if err != nil {
+			return fmt.Errorf("workspace add: cannot resolve revision %q: %w", rev, err)
+		}
+	}
+	shareArgs := []string{"--config", "extensions.share=", "share"}
+	shareArgs = append(shareArgs, flags...)
+	if resolvedRev != "" && !hasNoUpdate {
+		shareArgs = append(shareArgs, "-U")
+	}
+	shareArgs = append(shareArgs, root, dest)
+	if err := hg(shareArgs...); err != nil {
+		return err
+	}
+	if resolvedRev != "" && !hasNoUpdate {
+		return hg("-R", dest, "update", resolvedRev)
 	}
 	return nil
 }

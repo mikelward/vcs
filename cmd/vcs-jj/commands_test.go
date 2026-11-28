@@ -668,3 +668,128 @@ func TestFix(t *testing.T) {
 		t.Errorf("fix output missing expected command; got: %q", out)
 	}
 }
+
+func TestWorkspace(t *testing.T) {
+	repo := newJJRepo(t)
+	writeFile(t, repo, "a.txt", "v1\n")
+	jjRun(t, repo, "commit", "-m", "first")
+
+	// Default (no args) lists workspaces.
+	out, err := runDispatch(t, repo, "workspace")
+	if err != nil {
+		t.Fatalf("workspace: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "default:") {
+		t.Errorf("workspace list missing default: %q", out)
+	}
+
+	// Add via worktree alias with positional <path> <rev>.
+	ws1 := filepath.Join(t.TempDir(), "ws1")
+	if out, err := runDispatch(t, repo, "worktree", "add", ws1, "@-"); err != nil {
+		t.Fatalf("worktree add positional rev: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(ws1, "a.txt")); err != nil {
+		t.Fatalf("expected a.txt in new workspace: %v", err)
+	}
+	out, err = runDispatch(t, repo, "workspace", "list")
+	if err != nil {
+		t.Fatalf("workspace list: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "ws1:") {
+		t.Errorf("workspace list missing ws1: %q", out)
+	}
+
+	// Remove clean workspace by name: forgets and deletes directory.
+	if out, err := runDispatch(t, repo, "workspace", "remove", "ws1"); err != nil {
+		t.Fatalf("workspace remove ws1: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(ws1); !os.IsNotExist(err) {
+		t.Errorf("expected %q to be deleted, stat err = %v", ws1, err)
+	}
+	out, _ = runDispatch(t, repo, "workspace", "list")
+	if strings.Contains(out, "ws1:") {
+		t.Errorf("ws1 still listed after remove: %q", out)
+	}
+
+	// Dirty workspace refuses remove without --force, then succeeds with --force by path.
+	ws2 := filepath.Join(t.TempDir(), "ws2dir")
+	if out, err := runDispatch(t, repo, "workspace", "add", "--name", "custom", ws2); err != nil {
+		t.Fatalf("workspace add --name custom: %v\n%s", err, out)
+	}
+	writeFile(t, ws2, "dirty.txt", "uncommitted\n")
+	if _, err := runDispatch(t, repo, "workspace", "remove", ws2); err == nil {
+		t.Fatalf("expected error removing dirty workspace without --force")
+	}
+	if _, err := os.Stat(ws2); err != nil {
+		t.Errorf("dirty workspace dir should still exist after refused remove: %v", err)
+	}
+	if out, err := runDispatch(t, repo, "worktree", "rm", "--force", ws2); err != nil {
+		t.Fatalf("worktree rm --force by path: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(ws2); !os.IsNotExist(err) {
+		t.Errorf("expected %q to be deleted after --force, stat err = %v", ws2, err)
+	}
+	out, _ = runDispatch(t, repo, "workspace", "list")
+	if strings.Contains(out, "custom:") {
+		t.Errorf("custom still listed after --force remove: %q", out)
+	}
+
+	// Main workspace cannot be removed even with --force.
+	if _, err := runDispatch(t, repo, "workspace", "remove", "--force", "default"); err == nil {
+		t.Fatalf("expected error removing main workspace")
+	}
+	if _, err := os.Stat(repo); err != nil {
+		t.Fatalf("main repo must still exist: %v", err)
+	}
+
+	// Removing a workspace whose directory was already deleted still forgets it.
+	ws3 := filepath.Join(t.TempDir(), "ws3")
+	if out, err := runDispatch(t, repo, "workspace", "add", ws3); err != nil {
+		t.Fatalf("workspace add ws3: %v\n%s", err, out)
+	}
+	if err := os.RemoveAll(ws3); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runDispatch(t, repo, "workspace", "remove", "ws3"); err != nil {
+		t.Fatalf("workspace remove missing dir: %v\n%s", err, out)
+	}
+	out, _ = runDispatch(t, repo, "workspace", "list")
+	if strings.Contains(out, "ws3:") {
+		t.Errorf("ws3 still listed after remove: %q", out)
+	}
+
+	// Untracked file (when snapshot.auto-track excludes it) must also block remove without --force.
+	ws4 := filepath.Join(t.TempDir(), "ws4")
+	if out, err := runDispatch(t, repo, "workspace", "add", ws4); err != nil {
+		t.Fatalf("workspace add ws4: %v\n%s", err, out)
+	}
+	jjRun(t, ws4, "config", "set", "--repo", "snapshot.auto-track", "none()")
+	writeFile(t, ws4, "untracked.txt", "unsaved\n")
+	if _, err := runDispatch(t, repo, "workspace", "remove", "ws4"); err == nil {
+		t.Fatalf("expected error removing workspace with untracked file")
+	}
+	if _, err := os.Stat(ws4); err != nil {
+		t.Errorf("workspace with untracked file should still exist: %v", err)
+	}
+	if out, err := runDispatch(t, repo, "workspace", "remove", "--force", "ws4"); err != nil {
+		t.Fatalf("workspace remove --force ws4: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(ws4); !os.IsNotExist(err) {
+		t.Errorf("expected %q to be deleted after --force, stat err = %v", ws4, err)
+	}
+}
+
+func TestJJMissingWorkspacePath(t *testing.T) {
+	existing := t.TempDir()
+	missing := filepath.Join(t.TempDir(), "gone")
+
+	if jjMissingWorkspacePath("Error: Workspace has no recorded path") {
+		t.Error("unrecorded path error must not be treated as missing dir")
+	}
+	if jjMissingWorkspacePath("Error: Cannot resolve absolute workspace path: " + existing) {
+		t.Error("existing path must not be treated as missing dir")
+	}
+	if !jjMissingWorkspacePath("Error: Cannot resolve absolute workspace path: " + missing + "\nCaused by: No such file or directory (os error 2)") {
+		t.Error("nonexistent recorded path should be treated as missing dir")
+	}
+}
