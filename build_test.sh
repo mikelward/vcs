@@ -61,5 +61,55 @@ for _b in vcs vcs-git vcs-hg vcs-jj vcs-p4; do
     fi
 done
 
+# `make install` removes a stale vcs-py left by `make install-portable`, and
+# concurrent `make install-portable` runs (e.g. two login shells starting at
+# once) must not race on a shared temp file or leave temp files behind.
+_prefix="$_tmp/prefix"
+mkdir -p "$_prefix/bin"
+if ! make -s -C "$_tmp/a" install-portable PREFIX="$_prefix"; then
+    _failures=$((_failures + 1))
+    printf 'FAIL: make install-portable failed\n'
+elif test -f "$_prefix/bin/vcs-py"; then
+    _passes=$((_passes + 1))
+else
+    _failures=$((_failures + 1))
+    printf 'FAIL: make install-portable did not install vcs-py\n'
+fi
+
+if ! make -s -C "$_tmp/a" install PREFIX="$_prefix"; then
+    _failures=$((_failures + 1))
+    printf 'FAIL: make install failed\n'
+elif test ! -e "$_prefix/bin/vcs-py"; then
+    _passes=$((_passes + 1))
+else
+    _failures=$((_failures + 1))
+    printf 'FAIL: make install left stale vcs-py behind\n'
+fi
+
+_race_fail=0
+_pids=""
+for _i in 1 2 3 4; do
+    make -s -C "$_tmp/a" install-portable PREFIX="$_prefix" &
+    _pids="$_pids $!"
+done
+for _pid in $_pids; do
+    if ! wait "$_pid"; then
+        _race_fail=1
+    fi
+done
+if test "$_race_fail" -ne 0; then
+    _failures=$((_failures + 1))
+    printf 'FAIL: concurrent make install-portable failed\n'
+else
+    _passes=$((_passes + 1))
+fi
+_leftover=$(find "$_prefix/bin" -name 'vcs*.tmp*')
+if test -n "$_leftover"; then
+    _failures=$((_failures + 1))
+    printf 'FAIL: make install-portable left temp files: %s\n' "$_leftover"
+else
+    _passes=$((_passes + 1))
+fi
+
 printf 'build_test: %d passed, %d failed\n' "$_passes" "$_failures"
 test "$_failures" -eq 0

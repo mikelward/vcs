@@ -42,6 +42,9 @@ test:
 install: $(BINARIES)
 	install -d $(PREFIX)/bin
 	install -m 755 $(BINARIES) $(PREFIX)/bin/
+	# A previous `make install-portable` leaves vcs-py behind; remove it so
+	# switching back to the Go binaries doesn't leave a stale helper.
+	rm -f $(PREFIX)/bin/vcs-py
 
 # The portable version: a POSIX sh front end for the prompt's subcommands
 # and Python 3 for the rest, for machines that can't run the Go binaries.
@@ -51,11 +54,15 @@ PORTABLE_DATE = $(shell git log -1 --format=%cI 2>/dev/null || echo unknown)
 
 install-portable:
 	install -d $(PREFIX)/bin
-	install -m 755 portable/vcs $(PREFIX)/bin/vcs
+	tmp=$(PREFIX)/bin/vcs.tmp.$$$$; \
+	cp portable/vcs "$$tmp" && \
+	chmod 755 "$$tmp" && \
+	mv -f "$$tmp" $(PREFIX)/bin/vcs || { rm -f "$$tmp"; exit 1; }
+	tmp=$(PREFIX)/bin/vcs-py.tmp.$$$$; \
 	sed -e 's/@COMMIT@/$(PORTABLE_COMMIT)/' -e 's/@DATE@/$(PORTABLE_DATE)/' \
-		portable/vcs-py >$(PREFIX)/bin/vcs-py.tmp
-	chmod 755 $(PREFIX)/bin/vcs-py.tmp
-	mv $(PREFIX)/bin/vcs-py.tmp $(PREFIX)/bin/vcs-py
+		portable/vcs-py >"$$tmp" && \
+	chmod 755 "$$tmp" && \
+	mv -f "$$tmp" $(PREFIX)/bin/vcs-py || { rm -f "$$tmp"; exit 1; }
 	# The Go backends a previous `make install` left would never be called,
 	# and on a machine that blocks them they'd only confuse.
 	rm -f $(addprefix $(PREFIX)/bin/,$(filter-out vcs,$(BINARIES)))
